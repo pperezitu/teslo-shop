@@ -4,6 +4,8 @@ import { UpdateProductDto } from './dto/update-product.dto';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Product } from './entities/product.entity';
 import { Repository } from 'typeorm';
+import { ProductImage } from './entities';
+import { PaginationDto } from 'src/common/dtos/pagination.dto';
 
 // UUID validation without ESM deps
 const isUUID = (term: string): boolean => {
@@ -18,16 +20,24 @@ export class ProductsService {
 
   constructor(
     @InjectRepository(Product)
-    private readonly productsRepository: Repository<Product>
+    private readonly productsRepository: Repository<Product>,
+
+    @InjectRepository(ProductImage)
+    private readonly productsImageRepository: Repository<ProductImage>
   ) {}
 
   async create(createProductDto: CreateProductDto) {    
     try {
 
-      const producto = this.productsRepository.create(createProductDto);
+      const { images = [], ...productDetails} = createProductDto;
+
+      const producto = this.productsRepository.create({
+        ...productDetails,
+        images: images.map( image => this.productsImageRepository.create({ url: image }) )
+      });
       await this.productsRepository.save(producto);
 
-      return producto;
+      return { ...producto, images };
       
     } catch (error: any) {
       this.handleDBExceptions(error);
@@ -35,8 +45,24 @@ export class ProductsService {
   }
 
   // TODO: Paginar resultados
-  findAll() {
-    return this.productsRepository.find({});
+  async findAll( paginationDto: PaginationDto ) {
+
+    const { limit = 10, offset = 0 } = paginationDto;
+
+    const products = await this.productsRepository.find({
+      take: limit,
+      skip: offset,
+      relations: {
+        images: true
+      }
+      
+    });
+
+    return products.map( (product) => ({
+      ...product,
+      // images: product.images.map( img => img.url )
+      images: (product.images ?? []).map( img => img.url )
+    }));
   }
 
   async findOne(term: string) {
@@ -46,12 +72,14 @@ export class ProductsService {
     if (isUUID(term)) 
       product = await this.productsRepository.findOneBy({ id: term });
     else {
-      const queryBuilder = this.productsRepository.createQueryBuilder();
+      const queryBuilder = this.productsRepository.createQueryBuilder('prod');
       product = await queryBuilder
       .where('UPPER(title) =:title or slug =:slug', { 
         title: term.toUpperCase(), 
         slug: term.toLowerCase()
-      }).getOne();
+      })
+      .leftJoinAndSelect( 'prod.images', 'productImages' )
+      .getOne();
       //product = await this.productsRepository.findOneBy({ slug: term });
     }
 
@@ -61,11 +89,20 @@ export class ProductsService {
     return product;
   }
 
+  async findOnePlain(term: string) {
+    const { images = [], ...rest } = await this.findOne(term);
+    return {
+      ...rest,
+      images: images.map( image => image.url )
+    }
+  }
+
   async update(id: string, updateProductDto: UpdateProductDto) {
 
     const product = await this.productsRepository.preload({
       id,
-      ...updateProductDto
+      ...updateProductDto,
+      images:[]
     })
 
     if (!product) throw new NotFoundException(`Product with id ${id} not found`);
